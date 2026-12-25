@@ -5,11 +5,18 @@ plugins {
 }
 android {
     namespace = "ir.tizpar"; compileSdk = 36
-    defaultConfig { applicationId = "ir.tizpar"; minSdk = 24; targetSdk = 35; versionCode = 5; versionName = "3.0" }
+    defaultConfig { applicationId = "ir.tizpar"; minSdk = 24; targetSdk = 35; versionCode = 6; versionName = "4.0" }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
     buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
-    lint { abortOnError = false }
+    lint { abortOnError = false; checkReleaseBuilds = false }
 }
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.02.00"))

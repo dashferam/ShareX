@@ -1,6 +1,6 @@
 package ir.tizpar
-import java.lang.Process
 
+import java.lang.Process
 import android.app.PendingIntent
 import android.content.*
 import android.content.pm.PackageInstaller
@@ -16,6 +16,7 @@ import java.util.UUID
 
 object S {
     var name by mutableStateOf("")
+    var glass by mutableStateOf(true)
     var lang by mutableStateOf("auto")
     var me by mutableStateOf<android.graphics.Bitmap?>(null)
     var from by mutableStateOf<Pair<String, android.graphics.Bitmap?>?>(null)
@@ -66,14 +67,21 @@ fun appItems(ctx: Context, pkg: String, withData: Boolean): List<Item> {
     return list
 }
 
+@Volatile private var acc = 0L
+private var tick = 0L
+private fun count(n: Int) {
+    acc += n
+    val now = SystemClock.elapsedRealtime()
+    if (now - tick > 250) { S.done = acc; tick = now }
+}
 private fun pump(i: InputStream, o: DataOutputStream) {
     val b = ByteArray(1 shl 18)
-    while (true) { val n = i.read(b); if (n < 0) break; o.writeInt(n); o.write(b, 0, n); S.done += n }
+    while (true) { val n = i.read(b); if (n < 0) break; o.writeInt(n); o.write(b, 0, n); count(n) }
     o.writeInt(0)
 }
 private fun unpump(i: DataInputStream, o: OutputStream) {
     val b = ByteArray(1 shl 18)
-    while (true) { val n = i.readInt(); if (n == 0) break; require(n in 1..b.size); i.readFully(b, 0, n); o.write(b, 0, n); S.done += n }
+    while (true) { val n = i.readInt(); if (n == 0) break; require(n in 1..b.size); i.readFully(b, 0, n); o.write(b, 0, n); count(n) }
 }
 fun safe(p: String) = p.split('/').filter { it.isNotEmpty() && it != "." && it != ".." }.joinToString("/")
 
@@ -112,7 +120,7 @@ fun startReceive(ctx: Context) {
                 s.close()
             }
             s.soTimeout = 60000
-            S.qr = null; S.done = 0; S.total = i.readLong()
+            S.qr = null; acc = 0; S.done = 0; S.total = i.readLong()
             val who = i.readUTF()
             val len = i.readInt(); require(len in 0..200_000)
             val pic = ByteArray(len); i.readFully(pic)
@@ -140,7 +148,7 @@ fun startReceive(ctx: Context) {
                     Handler(Looper.getMainLooper()).post { if (entry !in S.got) S.got.add(entry) }
                 }
             }
-            s.getOutputStream().write(1); s.close()
+            s.getOutputStream().write(1); s.close(); S.done = acc
             S.msg = t("دریافت کامل شد ✓", "Received ✓")
         } catch (e: Exception) { if (!ss.isClosed) S.msg = t("خطا: ${e.message}", "Error: ${e.message}") }
         finally { stopReceive() }
@@ -170,13 +178,13 @@ fun send(ctx: Context, qr: String, make: () -> List<Item>) {
             val s = checkNotNull(sock) { t("اتصال برقرار نشد", "Could not connect") }
             val items = make()
             val o = DataOutputStream(s.getOutputStream().buffered(1 shl 18))
-            S.done = 0; S.total = items.sumOf { it.size }; S.msg = t("در حال ارسال…", "Sending…")
+            acc = 0; S.done = 0; S.total = items.sumOf { it.size }; S.msg = t("در حال ارسال…", "Sending…")
             o.writeUTF(q[1]); o.writeLong(S.total)
             val photo = File(ctx.filesDir, "me.jpg")
             val pic = if (photo.exists()) photo.readBytes() else ByteArray(0)
             o.writeUTF(S.name); o.writeInt(pic.size); o.write(pic)
             for (it in items) { o.writeUTF(it.type); o.writeUTF(it.name); it.open().use { i -> pump(i, o) } }
-            o.writeUTF("END"); o.flush()
+            o.writeUTF("END"); o.flush(); S.done = acc
             check(s.getInputStream().read() == 1) { t("گیرنده تأیید نکرد", "Receiver did not confirm") }
             s.close(); S.msg = t("ارسال کامل شد ✓", "Sent ✓")
         } catch (e: Exception) { S.msg = t("خطا: ${e.message}", "Error: ${e.message}") }

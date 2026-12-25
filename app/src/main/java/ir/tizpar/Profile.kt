@@ -25,6 +25,7 @@ fun loadProfile(ctx: Context) {
     val p = ctx.getSharedPreferences("p", 0)
     S.name = p.getString("name", null) ?: android.os.Build.MODEL
     S.lang = p.getString("lang", "auto")!!
+    S.glass = p.getBoolean("glass", true)
     S.me = BitmapFactory.decodeFile(File(ctx.filesDir, "me.jpg").path)
 }
 fun save(ctx: Context, key: String, value: String) = ctx.getSharedPreferences("p", 0).edit().putString(key, value).apply()
@@ -58,6 +59,10 @@ fun SettingsDialog(close: () -> Unit) {
                 Box(Modifier.align(Alignment.CenterHorizontally).clickable { pick.launch("image/*") }) { Avatar(S.me, 80) }
                 TextButton({ pick.launch("image/*") }, Modifier.align(Alignment.CenterHorizontally)) { Text(t("انتخاب عکس پروفایل", "Choose profile photo")) }
                 OutlinedTextField(S.name, { S.name = it.take(30); save(ctx, "name", S.name) }, label = { Text(t("اسم شما", "Your name")) }, singleLine = true)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(t("افکت شیشه‌ای", "Glass effects"), Modifier.weight(1f))
+                    Switch(S.glass, { S.glass = it; ctx.getSharedPreferences("p", 0).edit().putBoolean("glass", it).apply() })
+                }
                 Text(t("زبان", "Language"))
                 listOf("auto" to t("خودکار", "Auto"), "fa" to "فارسی", "en" to "English").forEach { (key, title) ->
                     Row(Modifier.fillMaxWidth().clickable { S.lang = key; save(ctx, "lang", key) }, verticalAlignment = Alignment.CenterVertically) {
