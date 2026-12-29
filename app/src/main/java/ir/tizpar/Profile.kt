@@ -17,6 +17,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.io.File
+import androidx.compose.material.icons.rounded.Person
 import java.util.Locale
 
 fun t(fa: String, en: String) = if (S.fa) fa else en
@@ -45,32 +46,6 @@ fun savePhoto(ctx: Context, uri: Uri) = runCatching {
 @Composable
 fun Avatar(b: Bitmap?, size: Int) {
     val m = Modifier.size(size.dp).clip(CircleShape).background(androidx.compose.ui.graphics.Color.Gray)
-    if (b != null) Image(b.asImageBitmap(), null, m, contentScale = ContentScale.Crop) else Box(m, Alignment.Center) { Text("👤") }
+    if (b != null) Image(b.asImageBitmap(), null, m, contentScale = ContentScale.Crop) else Box(m, Alignment.Center) { Icon(androidx.compose.material.icons.Icons.Rounded.Person, null) }
 }
 
-@Composable
-fun SettingsDialog(close: () -> Unit) {
-    val ctx = LocalContext.current
-    val pick = rememberLauncherForActivityResult(GetContent()) { u -> u?.let { savePhoto(ctx, it) } }
-    AlertDialog(onDismissRequest = close,
-        title = { Text(t("تنظیمات", "Settings")) },
-        text = {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.align(Alignment.CenterHorizontally).clickable { pick.launch("image/*") }) { Avatar(S.me, 80) }
-                TextButton({ pick.launch("image/*") }, Modifier.align(Alignment.CenterHorizontally)) { Text(t("انتخاب عکس پروفایل", "Choose profile photo")) }
-                OutlinedTextField(S.name, { S.name = it.take(30); save(ctx, "name", S.name) }, label = { Text(t("اسم شما", "Your name")) }, singleLine = true)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(t("افکت شیشه‌ای", "Glass effects"), Modifier.weight(1f))
-                    Switch(S.glass, { S.glass = it; ctx.getSharedPreferences("p", 0).edit().putBoolean("glass", it).apply() })
-                }
-                Text(t("زبان", "Language"))
-                listOf("auto" to t("خودکار", "Auto"), "fa" to "فارسی", "en" to "English").forEach { (key, title) ->
-                    Row(Modifier.fillMaxWidth().clickable { S.lang = key; save(ctx, "lang", key) }, verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(S.lang == key, { S.lang = key; save(ctx, "lang", key) })
-                        Text(title)
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(close) { Text(t("تمام", "Done")) } })
-}

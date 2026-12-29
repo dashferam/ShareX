@@ -5,7 +5,7 @@ plugins {
 }
 android {
     namespace = "ir.tizpar"; compileSdk = 36
-    defaultConfig { applicationId = "ir.tizpar"; minSdk = 24; targetSdk = 35; versionCode = 6; versionName = "4.0" }
+    defaultConfig { applicationId = "ir.tizpar"; minSdk = 24; targetSdk = 35; versionCode = 17; versionName = "6.0" }
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -21,6 +21,7 @@ android {
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.02.00"))
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.documentfile:documentfile:1.0.1")

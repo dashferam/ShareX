@@ -1,0 +1,39 @@
+name: ShareX V6 Android Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ShareX V6
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build ShareX V6
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload ShareX V6 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShareX-V6
+          path: '**/build/outputs/apk/debug/*.apk'
+          if-no-files-found: error

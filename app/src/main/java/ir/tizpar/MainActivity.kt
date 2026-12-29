@@ -1,5 +1,8 @@
 package ir.tizpar
 
+import androidx.compose.material.icons.Icons
+import ir.tizpar.transfer.*
+import androidx.compose.material.icons.rounded.*
 import android.Manifest.permission.*
 import android.content.*
 import android.content.pm.*
@@ -23,6 +26,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,46 +42,58 @@ import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 import java.io.File
 
-class AppRow(val pkg: String, val label: String, val icon: ImageBitmap, val size: Long)
+class AppRow(val pkg: String, val label: String, val size: Long)
 data class Pick(val uri: Uri, val name: String, val size: Long)
-var appCache: List<AppRow> = emptyList()
+var appCache by mutableStateOf(emptyList<AppRow>())
+val iconCache = java.util.concurrent.ConcurrentHashMap<String, ImageBitmap>()
+@Composable
+fun AppIcon(pkg: String, m: Modifier) {
+    val ctx = LocalContext.current
+    val img by produceState(iconCache[pkg], pkg) {
+        if (value == null) value = withContext(Dispatchers.IO) { runCatching { ctx.packageManager.getApplicationIcon(pkg).toBitmap(96, 96).asImageBitmap() }.getOrNull() }?.also { iconCache[pkg] = it }
+    }
+    img?.let { Image(it, null, m) } ?: Box(m)
+}
 
 fun Modifier.glass(r: Int = 20): Modifier {
     val shape = RoundedCornerShape(r.dp)
-    val fill = if (S.glass) Brush.verticalGradient(listOf(Color.White.copy(.15f), Color.White.copy(.05f)))
-        else SolidColor(Color(0xFF1C1C24))
-    val edge = Brush.linearGradient(listOf(Color.White.copy(if (S.glass) .40f else .08f), Color.White.copy(.05f)))
+    val fill = if (S.glass) Brush.verticalGradient(listOf(U.ink.copy(.12f), U.ink.copy(.04f)))
+        else SolidColor(if (U.dark) Color(0xFF1C1C24) else Color.White)
+    val edge = Brush.linearGradient(listOf(U.ink.copy(if (S.glass) .30f else .08f), U.ink.copy(.05f)))
     return clip(shape).background(fill).border(1.dp, edge, shape)
 }
-fun Modifier.backdrop() = drawWithCache {
-    val w = size.width; val h = size.height
-    fun blob(c: Long, x: Float, y: Float) = Brush.radialGradient(listOf(Color(c), Color.Transparent), androidx.compose.ui.geometry.Offset(x, y), w)
-    val a = blob(0x885B5BF6, 0f, h * .1f); val b = blob(0x7712C2B5, w, h * .55f); val c = blob(0x55D946EF, 0f, h)
-    onDrawBehind { drawRect(Color(0xFF101018)); if (S.glass) { drawRect(a); drawRect(b); drawRect(c) } }
-}
+fun Modifier.backdrop() = drawBehind { drawRect(if (U.dark) Color(0xFF090D15) else Color(0xFFF2F4FA)) }
 
 class MainActivity : ComponentActivity() {
     var needAccess by mutableStateOf(false)
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        loadProfile(this)
+        loadProfile(this); loadUi(this); Opt.load(this)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val perms = mutableListOf(ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION)
-        if (Build.VERSION.SDK_INT >= 33) perms.add(NEARBY_WIFI_DEVICES)
+        if (Build.VERSION.SDK_INT >= 33) { perms.add(NEARBY_WIFI_DEVICES); perms.add(POST_NOTIFICATIONS) }
         if (Build.VERSION.SDK_INT < 30) perms.add(WRITE_EXTERNAL_STORAGE)
         if (Build.VERSION.SDK_INT < 33) perms.add(READ_EXTERNAL_STORAGE)
         requestPermissions(perms.toTypedArray(), 1)
         setContent {
-            MaterialTheme(darkColorScheme(primary = Color(0xFF6FE7D8))) {
+            U.dark = androidx.compose.foundation.isSystemInDarkTheme() || (U.photo != null && U.dim > 0.35f)
+            SideEffect { androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).run { isAppearanceLightStatusBars = !U.dark; isAppearanceLightNavigationBars = !U.dark } }
+            MaterialTheme(if (U.dark) darkColorScheme(primary = U.blue, onPrimary = Color.White, surfaceContainerHigh = Color(0xFF151C2A))
+                else lightColorScheme(primary = U.blue, surfaceContainerHigh = Color.White)) {
                 CompositionLocalProvider(
                     LocalLayoutDirection provides if (S.fa) LayoutDirection.Rtl else LayoutDirection.Ltr,
-                    LocalContentColor provides Color.White
-                ) { Box(Modifier.fillMaxSize().backdrop()) { App() } }
+                    LocalContentColor provides U.ink
+                ) { Box(Modifier.fillMaxSize().backdrop().trackMouse()) {
+                    U.photo?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop); Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black.copy(U.dim)) }) }
+                    App(); OfferDialog(); Flyer()
+                } }
             }
         }
     }
     override fun onResume() {
         super.onResume()
+        Thread { runCatching { appCache = loadApps(applicationContext) } }.start()
+        Library.refresh()
         needAccess = if (Build.VERSION.SDK_INT >= 30) !Environment.isExternalStorageManager()
             else checkSelfPermission(WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
     }
@@ -113,7 +130,7 @@ fun gb(n: Long) = if (n >= 1L shl 30) "%.2f GB".format(n / 1073741824.0) else "%
 fun loadApps(ctx: Context): List<AppRow> {
     val pm = ctx.packageManager
     return pm.getInstalledApplications(0).filter { it.packageName != ctx.packageName && pm.getLaunchIntentForPackage(it.packageName) != null }
-        .map { a -> AppRow(a.packageName, pm.getApplicationLabel(a).toString(), pm.getApplicationIcon(a).toBitmap(96, 96).asImageBitmap(),
+        .map { a -> AppRow(a.packageName, pm.getApplicationLabel(a).toString(),
             (listOf(a.sourceDir) + (a.splitSourceDirs ?: emptyArray())).sumOf { File(it).length() }) }
         .sortedBy { it.label.lowercase() }
 }
@@ -158,37 +175,46 @@ fun DateUtils(s: Long) = "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60)
 
 @Composable
 fun MainActivity.App() {
-    var screen by remember { mutableStateOf("home") }
+    // Returning from the notification goes back to what is running.
+    var screen by remember { mutableStateOf(if (S.busy || S.waiting) (if (S.incoming) "receive" else "send") else if (Web.server != null) "web" else "home") }
+    var next by remember { mutableStateOf("send") }
     var settings by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(t("شیر ایکس", "ShareX"), Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
-            Text("\u2699\uFE0E", Modifier.clickable { settings = true }.padding(8.dp), color = Color.White, fontSize = 30.sp)
+    if (settings) Box(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp).flowIn("settings")) { SettingsScreen { settings = false } }
+    else Column(Modifier.fillMaxSize().flowIn(screen).safeDrawingPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (screen != "prep" && S.total <= 0) Box(Modifier.fillMaxWidth()) {
+            Text("ShareX", Modifier.align(Alignment.Center).padding(top = if (screen == "home") 36.dp else 4.dp), fontSize = if (screen == "home") 46.sp else 24.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+            var bluetooth by remember { mutableStateOf(false) }
+            if (bluetooth) BluetoothShare { bluetooth = false }
+            Box(Modifier.align(AbsoluteAlignment.TopRight).absolutePadding(right = 58.dp).alive { bluetooth = true }.glass(16).padding(10.dp)) { Icon(Icons.Rounded.Bluetooth, t("اشتراک برنامه", "Share app"), Modifier.size(26.dp)) }
+            Box(Modifier.align(AbsoluteAlignment.TopRight).alive { settings = true }.glass(16).padding(10.dp)) { Icon(Icons.Rounded.Settings, t("تنظیمات", "Settings"), Modifier.size(26.dp)) }
         }
-        S.from?.let { (name, pic) ->
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Avatar(pic, 32); Text(t("از طرف $name", "From $name"))
+        if (S.msg.isNotEmpty() && S.total <= 0) Text(S.msg)
+        if (S.total > 0 && (screen == "send" || screen == "receive")) Transfer(this@App, screen == "receive") { stopReceive(); S.total = 0; S.msg = ""; S.from = null; screen = "send" }
+        else         when (screen) {
+            "home" -> Home { to ->
+                when {
+                    S.busy -> { screen = if (S.incoming) "receive" else "send" }
+                    needAccess -> { askAccess() }
+                    to == "web" -> { screen = "web" }
+                    else -> { next = to; screen = "prep" }
+                }
             }
-        }
-        Progress()
-        if (S.msg.isNotEmpty()) Text(S.msg)
-        when (screen) {
-            "home" -> Home { to -> if (ready()) { screen = to; S.total = 0; S.msg = ""; S.from = null; if (to == "receive") startReceive(applicationContext) } }
+            "web" -> WebScreen { screen = "home" }
+            "prep" -> Prepare({ screen = "home" }) { if (ready()) { screen = next; S.total = 0; S.msg = ""; S.from = null; if (next == "receive") startReceive(applicationContext) } }
             "send" -> SendBody(this@App)
             else -> {
                 S.qr?.let { q ->
                     val img = remember(q) { BarcodeEncoder().encodeBitmap(q, BarcodeFormat.QR_CODE, 640, 640).asImageBitmap() }
                     Column(Modifier.fillMaxWidth().glass(28).padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(t("فرستنده این کد را اسکن کند", "Let the sender scan this code"))
-                        Image(img, "QR", Modifier.padding(top = 12.dp).size(250.dp).clip(RoundedCornerShape(16.dp)))
+                        Image(img, "QR", Modifier.padding(top = 12.dp).size(minOf(250, LocalConfiguration.current.screenHeightDp - 190).coerceAtLeast(160).dp).clip(RoundedCornerShape(16.dp)))
                     }
                 }
                 Received(Modifier.weight(1f))
             }
         }
     }
-    BackHandler(screen != "home") { if (screen == "receive") stopReceive(); screen = "home" }
-    if (settings) SettingsDialog { settings = false }
+    BackHandler(screen != "home") { if (screen == "receive" && !S.busy) stopReceive(); if (screen == "web") Web.stop(); screen = "home" }
     if (needAccess) {
         var later by remember { mutableStateOf(false) }
         if (!later) AlertDialog(onDismissRequest = {},
@@ -200,30 +226,26 @@ fun MainActivity.App() {
 }
 
 @Composable
-fun MainActivity.Home(go: (String) -> Unit) {
-    Row(Modifier.fillMaxWidth().glass(28).padding(vertical = 22.dp), Arrangement.SpaceEvenly) {
-        listOf(Triple("send", "↑", 0xFF3B9DF0), Triple("receive", "↓", 0xFF22C7A0)).forEach { (to, arrow, color) ->
-            Column(Modifier.clickable { go(to) }, horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(92.dp).clip(CircleShape).background(Color(color).copy(.85f)).border(3.dp, Color.White.copy(.25f), CircleShape), Alignment.Center) {
-                    Text(arrow, fontSize = 44.sp)
-                }
-                Text(if (to == "send") t("ارسال", "Send") else t("دریافت", "Receive"), Modifier.padding(top = 8.dp), color = Color(color))
-            }
-        }
+fun MainActivity.Home(go: (String) -> Unit) = Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    Spacer(Modifier.height(24.dp))
+    SendReceive(go)
+    OutlinedButton({ go("web") }, Modifier.fillMaxWidth().padding(top = 14.dp)) {
+        Icon(Icons.Rounded.Computer, null); Text(t("  انتقال با کامپیوتر", "  Transfer with a computer"))
     }
-    TextButton({ runCatching { Shizuku.requestPermission(1) }.onFailure { S.msg = t("اول Shizuku را نصب و روشن کنید", "Install and start Shizuku first") } }) {
-        Text(t("Shizuku (فقط برای Android/data)", "Shizuku (only for Android/data)"))
-    }
-    if (S.got.isNotEmpty()) Text(t("موارد تازه", "Recent"))
-    Received(Modifier.fillMaxWidth())
+    HorizontalDivider(Modifier.padding(vertical = 22.dp), color = U.ink.copy(.2f))
+    Text(t("فایل‌های دریافتی", "Received Files"), fontSize = 24.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+    if (S.got.isEmpty() && Library.cards.isEmpty()) NothingYet() else Received(Modifier.fillMaxWidth().heightIn(max = 420.dp))
 }
 
 @Composable
 fun MainActivity.Received(modifier: Modifier) {
     LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (Library.cards.isNotEmpty()) item { Text(t("منابع بازی و برنامه", "Game & app resources"), fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) }
+        items(Library.cards, key = { "res:" + it.pkg }) { ResourceCard(it) }
         items(S.got) { f ->
             Row(Modifier.fillMaxWidth().glass().padding(12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                Text(if (f.isDirectory) "📦 ${f.name}" else f.name, Modifier.weight(1f), maxLines = 2)
+                if (f.isDirectory) Icon(Icons.Rounded.Android, null)
+                Text(f.name, Modifier.weight(1f), maxLines = 2)
                 if (f.isDirectory) {
                     Button({
                         if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls())
@@ -240,9 +262,9 @@ fun MainActivity.Received(modifier: Modifier) {
 @Composable
 fun TabsBar(tab: Int, pick: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth().glass(18).padding(4.dp)) {
-        listOf("🕘", "📁", "🎬", "🖼", "APPS", "🎵").forEachIndexed { i, s ->
+        listOf(Icons.Rounded.History, Icons.Rounded.Folder, Icons.Rounded.Movie, Icons.Rounded.Image, Icons.Rounded.Apps, Icons.Rounded.MusicNote).forEachIndexed { i, s ->
             Box(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (i == tab) Color.White.copy(.18f) else Color.Transparent)
-                .clickable { pick(i) }.padding(vertical = 10.dp), Alignment.Center) { Text(s, maxLines = 1, fontSize = if (i == 4) 13.sp else 18.sp) }
+                .alive(i) { pick(i) }.padding(vertical = 10.dp), Alignment.Center) { Icon(s, null, tint = if (i == tab) U.blue else U.ink) }
         }
     }
 }
@@ -253,7 +275,10 @@ fun ColumnScope.SendBody(act: MainActivity) { with(act) {
     val apps = remember { mutableStateMapOf<String, Boolean>() }
     val files = remember { mutableStateMapOf<Uri, Pick>() }
     var ask by remember { mutableStateOf<AppRow?>(null) }
-    val rows by produceState(appCache) { value = withContext(Dispatchers.IO) { loadApps(applicationContext) }; appCache = value }
+    var query by remember { mutableStateOf("") }
+    var view by remember { mutableStateOf<Pair<Pick, Int>?>(null) }
+    var tray by remember { mutableStateOf(false) }
+    val rows = appCache.filter { it.label.trim().startsWith(query.trim(), ignoreCase = true) }
     val media by produceState(emptyList<Pick>(), tab, needAccess) {
         value = emptyList()
         val base = when (tab) {
@@ -277,65 +302,125 @@ fun ColumnScope.SendBody(act: MainActivity) { with(act) {
         }
         u?.let { DocumentFile.fromTreeUri(this, it) }?.let { walk(it, it.name ?: "folder") }
     }
-    val scan = rememberLauncherForActivityResult(ScanContract()) { r ->
-        val qr = r.contents ?: return@rememberLauncherForActivityResult
-        val a = apps.toMap(); val f = files.values.toList()
+    var scanning by remember { mutableStateOf(false) }
+    var browse by remember { mutableStateOf<ir.tizpar.transfer.Supported?>(null) }
+    var inbox by remember { mutableStateOf(false) }
+    Browse.app = applicationContext
+    var multi by remember { mutableStateOf(false) }
+    val queue = remember { mutableStateListOf<String>() }
+    fun start(targets: List<String>) {
+        val a = apps.toMap(); val f = files.values.toList(); val r = Outgoing.selected.values.toList()
+        val g = Browse.sel.values.toList()
         val ctx = applicationContext
-        send(ctx, qr) {
-            a.flatMap { appItems(ctx, it.key, it.value) } + f.map { p -> Item("F", p.name, p.size) { ctx.contentResolver.openInputStream(p.uri)!! } }
+        send(ctx, targets) {
+            a.flatMap { appItems(ctx, it.key, it.value) } + f.map { p -> Item("F", p.name, p.size) { ctx.contentResolver.openInputStream(p.uri)!! } } + Outgoing.items(ctx, r) + Browse.items(g)
         }
     }
-    TabsBar(tab) { tab = it }
+    fun onQr(qr: String) {
+        scanning = false
+        if (!multi) start(listOf(qr))
+        else if (queue.none { it.split("\n").getOrNull(1) == qr.split("\n").getOrNull(1) }) queue.add(qr)
+    }
+    val wide = LocalConfiguration.current.run { screenWidthDp > screenHeightDp }
+    @Composable fun Find(mod: Modifier) = OutlinedTextField(query, { query = it }, mod, singleLine = true, shape = RoundedCornerShape(20.dp),
+        placeholder = { Text(t("جستجو", "Search")) }, leadingIcon = { Icon(Icons.Rounded.Search, null) })
+    if (wide) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Find(Modifier.weight(1f)); Box(Modifier.weight(1.4f)) { TabsBar(tab) { tab = it } }
+    } else { Find(Modifier.fillMaxWidth()); TabsBar(tab) { tab = it } }
+    val shown = media.filter { it.name.startsWith(query.trim(), ignoreCase = true) }
+    fun toggle(m: Pick, at: androidx.compose.ui.geometry.Offset) {
+        if (files.remove(m.uri) == null) { files[m.uri] = m; if (U.anim) U.fly = (when (tab) { 2 -> Icons.Rounded.Movie; 3 -> Icons.Rounded.Image; 5 -> Icons.Rounded.MusicNote; else -> Icons.Rounded.Folder }) to at }
+    }
     Box(Modifier.fillMaxWidth().weight(1f)) {
         when (tab) {
-            4 -> LazyVerticalGrid(GridCells.Fixed(4), Modifier.fillMaxSize().glass().padding(6.dp)) {
+            4 -> LazyVerticalGrid(GridCells.Adaptive(if (U.big) 108.dp else 78.dp), Modifier.fillMaxSize().glass().padding(6.dp)) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     val all = rows.isNotEmpty() && rows.all { it.pkg in apps }
+                    
                     Row(Modifier.clickable { if (all) apps.clear() else rows.forEach { apps.getOrPut(it.pkg) { false } } }.padding(10.dp)) {
                         Text(t("برنامه‌های نصب شده (${rows.size})", "Installed apps (${rows.size})"), Modifier.weight(1f))
-                        Text(if (all) "◉" else "○", fontSize = 20.sp)
+                        Icon(if (all) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked, null, tint = if (all) U.blue else U.ink)
                     }
                 }
-                items(rows, key = { it.pkg }) { a ->
+                items(rows.size, key = { rows[it].pkg }) { i ->
+                    val a = rows[i]
                     val sel = apps[a.pkg]
                     Column(Modifier.clip(RoundedCornerShape(16.dp)).background(if (sel != null) Color.White.copy(.18f) else Color.Transparent)
-                        .clickable { if (apps.remove(a.pkg) == null) ask = a }.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        .alive(i) { at -> if (apps.remove(a.pkg) == null) { ask = a; U.flyImage = iconCache[a.pkg]; if (U.anim) U.fly = null to at } }.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Box {
-                            Image(a.icon, null, Modifier.padding(6.dp).size(48.dp))
-                            Text(if (sel == false) "✅" else "📦", Modifier.align(Alignment.TopEnd).clickable { ask = a }, fontSize = if (sel == true) 20.sp else 13.sp)
+                            AppIcon(a.pkg, Modifier.padding(6.dp).size(if (U.big) 64.dp else 46.dp))
+                            Check(sel != null, Modifier.align(Alignment.TopEnd))
+                            if (sel == true) Icon(Icons.Rounded.Storage, null, Modifier.align(Alignment.BottomEnd).size(14.dp), U.blue)
                         }
                         Text(a.label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
                         Text(gb(a.size), fontSize = 10.sp, color = Color.White.copy(.6f))
                     }
                 }
             }
-            2, 3 -> LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                items(media, key = { it.uri.toString() }) { m ->
+            2, 3 -> LazyVerticalGrid(GridCells.Adaptive(105.dp), Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(shown, key = { it.uri.toString() }) { m ->
                     val img by produceState<ImageBitmap?>(null, m.uri) { value = withContext(Dispatchers.IO) { thumb(applicationContext, m.uri, tab == 2)?.asImageBitmap() } }
-                    Box(Modifier.aspectRatio(1f).glass(10).clickable { if (files.remove(m.uri) == null) files[m.uri] = m }) {
+                    Box(Modifier.aspectRatio(1f).glass(10).alive { toggle(m, it) }) {
                         img?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
-                        if (m.uri in files) Text("✅", Modifier.align(Alignment.TopEnd).padding(6.dp))
+                        Check(m.uri in files, Modifier.align(Alignment.TopEnd).padding(6.dp))
+                        if (tab == 2) meta(m.uri)?.time?.takeIf { it.isNotEmpty() }?.let {
+                            Text(it, Modifier.align(Alignment.BottomEnd).padding(4.dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(.65f)).padding(horizontal = 5.dp), Color.White, fontSize = 11.sp)
+                        }
+                        Box(Modifier.align(Alignment.BottomStart).padding(4.dp).clip(CircleShape).background(Color.Black.copy(.55f)).clickable { view = m to tab }.padding(5.dp)) {
+                            Icon(if (tab == 2) Icons.Rounded.PlayArrow else Icons.Rounded.Fullscreen, t("باز کردن", "Open"), Modifier.size(20.dp), Color.White)
+                        }
                     }
                 }
             }
             1 -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button({ docs.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth()) { Text(t("انتخاب فایل", "Choose files")) }
                 Button({ tree.launch(null) }, Modifier.fillMaxWidth()) { Text(t("انتخاب پوشه", "Choose folder")) }
+                Button({ inbox = true }, Modifier.fillMaxWidth()) { Text(t("بسته‌های دریافتی بازی", "Received game packages")) }
             }
             else -> LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val list = if (tab == 0) files.values.toList() else media
+                val list = if (tab == 0) files.values.toList() else shown
                 items(list) { m ->
-                    Row(Modifier.fillMaxWidth().glass(14).clickable { if (files.remove(m.uri) == null) files[m.uri] = m }.padding(12.dp)) {
+                    Row(Modifier.fillMaxWidth().glass(14).clickable { toggle(m, U.target.copy(y = U.target.y / 2)) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (tab == 5) Box(Modifier.padding(end = 10.dp).size(52.dp).clip(RoundedCornerShape(12.dp)).background(U.ink.copy(.12f)).clickable { view = m to 5 }, Alignment.Center) {
+                            meta(m.uri)?.art?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
+                                ?: Icon(Icons.Rounded.MusicNote, null, Modifier.size(34.dp))
+                            Icon(Icons.Rounded.PlayCircle, t("پخش", "Play"), Modifier.align(Alignment.BottomEnd).size(20.dp), U.blue)
+                        }
                         Text(m.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("  " + gb(m.size) + if (m.uri in files) "  ✅" else "", fontSize = 12.sp)
+                        Text("  " + gb(m.size) + "  ", fontSize = 12.sp)
+                        Check(m.uri in files)
                     }
                 }
             }
         }
     }
-    val n = apps.size + files.size
-    Button({ scan.launch(ScanOptions().setPrompt(t("QR گیرنده را اسکن کنید", "Scan the receiver's QR code")).setOrientationLocked(false)) },
-        Modifier.fillMaxWidth().height(52.dp), enabled = n > 0) { Text(t("ارسال ($n)", "Send ($n)")) }
+    val n = apps.size + files.size + Outgoing.selected.size + Browse.sel.size
+    Row(verticalAlignment = Alignment.CenterVertically) {
+    Button({ multi = false; scanning = true },
+        Modifier.weight(1f).height(52.dp).onGloballyPositioned { U.target = it.positionInRoot() + androidx.compose.ui.geometry.Offset(it.size.width / 2f, it.size.height / 2f) }, enabled = n > 0 && !S.busy && Browse.ready) { Text(t("ارسال ($n)", "Send ($n)")) }
+    IconButton({ multi = true; queue.clear(); scanning = true }, enabled = n > 0 && !S.busy && Browse.ready) { Icon(Icons.Rounded.Groups, t("ارسال به چند نفر", "Send to several")) }
+    IconButton({ tray = true }) { Icon(Icons.Rounded.GridView, t("انتخاب‌شده‌ها", "Selected")) }
+    }
+    if (tray) AlertDialog(onDismissRequest = { tray = false }, confirmButton = { TextButton({ tray = false }) { Text(t("تمام", "Done")) } },
+        title = { Text(t("انتخاب‌شده‌ها ($n)", "Selected ($n)")) },
+        text = { LazyVerticalGrid(GridCells.Fixed(3), Modifier.heightIn(max = 360.dp)) {
+            items(apps.keys.toList()) { k -> Column(Modifier.alive { apps.remove(k) }.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                AppIcon(k, Modifier.size(44.dp)); Text(appCache.find { it.pkg == k }?.label ?: k, maxLines = 1, fontSize = 11.sp) } }
+            items(Outgoing.selected.keys.toList()) { k -> Column(Modifier.alive { Outgoing.selected.remove(k) }.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                AppIcon(k, Modifier.size(44.dp)); Text(Outgoing.selected[k]?.first?.label ?: k, maxLines = 1, fontSize = 11.sp) } }
+            items(files.values.toList()) { f -> Column(Modifier.alive { files.remove(f.uri) }.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Rounded.Description, null, Modifier.size(44.dp)); Text(f.name, maxLines = 1, fontSize = 11.sp) } }
+        } })
+    ShareitReport()
+    browse?.let { g -> FolderBrowser(g, { browse = null }) { browse = null; multi = false; scanning = true } }
+    if (inbox) FolderBrowser(null, { inbox = false }) {}
+    if (multi && !scanning && queue.isNotEmpty()) AlertDialog(onDismissRequest = { queue.clear() },
+        title = { Text(t("${queue.size} گیرنده آماده", "${queue.size} receivers ready")) },
+        text = { Text(t("فایل‌ها به ترتیب (پشت سر هم) برای هر گیرنده فرستاده می‌شوند.", "Files are sent to each receiver one after another.")) },
+        confirmButton = { Button({ val all = queue.toList(); queue.clear(); start(all) }) { Text(t("ارسال", "Send")) } },
+        dismissButton = { TextButton({ scanning = true }) { Text(t("اسکن نفر بعد", "Scan next")) } })
+    if (scanning) androidx.compose.ui.window.Dialog({ scanning = false }, androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) { Scanner({ scanning = false }) { onQr(it) } }
+    view?.let { (m, k) -> androidx.compose.ui.window.Dialog({ view = null }, androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) { Viewer(m, k) { view = null } } }
     ask?.let { a ->
         fun choose(data: Boolean) {
             ask = null; apps[a.pkg] = data
@@ -343,7 +428,15 @@ fun ColumnScope.SendBody(act: MainActivity) { with(act) {
                 if (!root && !shizuku()) S.msg = t("خود برنامه و OBB ارسال می‌شود؛ Android/data بدون Shizuku یا روت نه", "App and OBB are sent; Android/data needs Shizuku or root")
             }.start()
         }
-        AlertDialog(onDismissRequest = { ask = null },
+        val game = ir.tizpar.transfer.Catalog.of(a.pkg)
+        if (game != null) AlertDialog(onDismissRequest = { ask = null },
+            title = { Text(a.label) },
+            text = { Text(t("این برنامه دارای داده‌ها و فایل‌های قابل‌انتقال است. می‌خواهید آن‌ها را بررسی و انتخاب کنید؟", "This app has transferable data. Browse and select it?")) },
+            confirmButton = { TextButton({ ask = null; browse = game }) { Text(t("بررسی داده‌ها", "Browse data")) } },
+            dismissButton = { Row {
+                TextButton({ choose(false) }) { Text(t("فقط برنامه", "App only")) }
+                TextButton({ ask = null }) { Text(t("انصراف", "Cancel")) } } })
+        else AlertDialog(onDismissRequest = { ask = null },
             title = { Text(t("ارسال با دیتا؟", "Send with data?")) },
             text = { Text(t("${a.label} کامل با دیتا ارسال شود؟", "Send ${a.label} with its data?")) },
             confirmButton = { TextButton({ choose(true) }) { Text(t("بله", "Yes")) } },
