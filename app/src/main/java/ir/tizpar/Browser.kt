@@ -21,6 +21,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import ir.tizpar.transfer.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.Job
 import java.io.File
 
 private const val PACKS = "GameResources"
